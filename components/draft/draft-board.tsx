@@ -7,8 +7,15 @@ import { TeamGrid } from "./team-grid";
 import { DraftOrder } from "./draft-order";
 import { PickedTeams } from "./picked-teams";
 import { PickConfirmationDialog } from "./pick-confirmation-dialog";
-import { makePick, autoPickOnTimeout } from "@/lib/actions/draft-actions";
+import {
+  makePick,
+  autoPickOnTimeout,
+  pauseDraft,
+  resumeDraft,
+} from "@/lib/actions/draft-actions";
+import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
+import { PauseIcon, PlayIcon } from "lucide-react";
 import type { Database } from "@/lib/database.types";
 
 type League = Database["public"]["Tables"]["leagues"]["Row"];
@@ -34,6 +41,7 @@ interface DraftBoardProps {
   teams: Team[];
   picks: DraftPick[];
   userId: string;
+  isCreator: boolean;
 }
 
 export function DraftBoard({
@@ -43,6 +51,7 @@ export function DraftBoard({
   teams,
   picks: initialPicks,
   userId,
+  isCreator,
 }: DraftBoardProps) {
   const [draftState, setDraftState] = useState(initialDraftState);
   const [picks, setPicks] = useState(initialPicks);
@@ -55,6 +64,7 @@ export function DraftBoard({
   const router = useRouter();
 
   const isMyTurn = draftState.current_picker_id === userId;
+  const canPick = isMyTurn || isCreator;
   const pickedTeamIds = new Set(picks.map((p) => p.team_id));
 
   // Subscribe to realtime updates
@@ -115,11 +125,12 @@ export function DraftBoard({
 
   const handleTeamClick = useCallback(
     (team: Team) => {
-      if (!isMyTurn || pickedTeamIds.has(team.id)) return;
+      if (!canPick || pickedTeamIds.has(team.id) || draftState.is_paused)
+        return;
       setSelectedTeam(team);
       setIsPickDialogOpen(true);
     },
-    [isMyTurn, pickedTeamIds]
+    [canPick, pickedTeamIds, draftState.is_paused]
   );
 
   const handleConfirmPick = async () => {
@@ -138,16 +149,24 @@ export function DraftBoard({
   };
 
   const handleTimeout = useCallback(async () => {
-    // Any client can trigger auto-pick; DB lock prevents duplicates
+    if (draftState.is_paused) return;
     const result = await autoPickOnTimeout(league.id);
     if (result.error) {
-      // "Pick deadline has not passed" means clock skew or another client already handled it.
-      // Other errors are logged. The timer will retry automatically.
       if (!result.error.includes("deadline has not passed")) {
         console.error("Auto-pick failed:", result.error);
       }
     }
-  }, [league.id]);
+  }, [league.id, draftState.is_paused]);
+
+  const handlePauseResume = async () => {
+    if (draftState.is_paused) {
+      const result = await resumeDraft(league.id);
+      if (result.error) console.error("Resume failed:", result.error);
+    } else {
+      const result = await pauseDraft(league.id);
+      if (result.error) console.error("Pause failed:", result.error);
+    }
+  };
 
   if (draftComplete) {
     router.push(`/leagues/${league.id}/roster`);
@@ -166,7 +185,9 @@ export function DraftBoard({
           <h1 className="text-2xl font-bold">{league.name} - Draft</h1>
           <p className="text-muted-foreground">
             Pick #{draftState.current_pick_number} &middot;{" "}
-            {isMyTurn ? (
+            {draftState.is_paused ? (
+              <span className="text-yellow-500 font-semibold">Paused</span>
+            ) : isMyTurn ? (
               <span className="text-primary font-semibold">Your turn!</span>
             ) : (
               <span>
@@ -176,13 +197,39 @@ export function DraftBoard({
                 is picking
               </span>
             )}
+            {isCreator && !isMyTurn && !draftState.is_paused && (
+              <span className="text-xs ml-2">(you can pick for them)</span>
+            )}
           </p>
         </div>
-        <PickTimer
-          deadline={draftState.pick_deadline}
-          onTimeout={handleTimeout}
-          isMyTurn={isMyTurn}
-        />
+        <div className="flex items-center gap-3">
+          {isCreator && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handlePauseResume}
+            >
+              {draftState.is_paused ? (
+                <>
+                  <PlayIcon className="mr-2 h-4 w-4" />
+                  Resume
+                </>
+              ) : (
+                <>
+                  <PauseIcon className="mr-2 h-4 w-4" />
+                  Pause
+                </>
+              )}
+            </Button>
+          )}
+          <PickTimer
+            deadline={draftState.is_paused ? null : draftState.pick_deadline}
+            onTimeout={handleTimeout}
+            isMyTurn={isMyTurn}
+            isPaused={draftState.is_paused}
+            timeRemaining={draftState.time_remaining_seconds}
+          />
+        </div>
       </div>
 
       {/* Main grid */}
@@ -194,7 +241,7 @@ export function DraftBoard({
             picks={picks}
             members={members}
             onTeamClick={handleTeamClick}
-            isMyTurn={isMyTurn}
+            isMyTurn={canPick && !draftState.is_paused}
           />
         </div>
         <div className="flex flex-col gap-4">

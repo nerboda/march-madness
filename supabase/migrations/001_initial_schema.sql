@@ -64,6 +64,8 @@ create table public.draft_state (
   current_pick_number int not null default 1,
   current_picker_id uuid references public.profiles(id),
   pick_deadline timestamptz,
+  is_paused boolean not null default false,
+  time_remaining_seconds int,
   created_at timestamptz default now() not null
 );
 
@@ -261,8 +263,11 @@ begin
     raise exception 'Draft is not in progress';
   end if;
 
-  -- Verify it's the correct picker (or auto-pick)
-  if not p_is_auto and v_state.current_picker_id != auth.uid() then
+  -- Verify it's the correct picker, auto-pick, or league creator
+  if not p_is_auto
+    and v_state.current_picker_id != auth.uid()
+    and v_league.creator_id != auth.uid()
+  then
     raise exception 'Not your turn to pick';
   end if;
 
@@ -378,6 +383,135 @@ begin
   end if;
 
   return public.make_draft_pick(p_league_id, v_team_id, true);
+end;
+$$ language plpgsql security definer;
+
+-- Function: Pause draft timer (creator only)
+create or replace function public.pause_draft(p_league_id uuid)
+returns json as $$
+declare
+  v_state public.draft_state;
+  v_league public.leagues;
+  v_remaining int;
+begin
+  select * into v_league from public.leagues where id = p_league_id;
+  if v_league.creator_id != auth.uid() then
+    raise exception 'Only the league creator can pause the draft';
+  end if;
+
+  select * into v_state
+  from public.draft_state
+  where league_id = p_league_id
+  for update;
+
+  if not found then
+    raise exception 'Draft not started';
+  end if;
+
+  if v_state.is_paused then
+    return json_build_object('status', 'already_paused');
+  end if;
+
+  v_remaining := greatest(0, extract(epoch from (v_state.pick_deadline - now()))::int);
+
+  update public.draft_state
+  set is_paused = true,
+      time_remaining_seconds = v_remaining,
+      pick_deadline = null
+  where league_id = p_league_id;
+
+  return json_build_object('status', 'paused', 'time_remaining_seconds', v_remaining);
+end;
+$$ language plpgsql security definer;
+
+-- Function: Resume draft timer (creator only)
+create or replace function public.resume_draft(p_league_id uuid)
+returns json as $$
+declare
+  v_state public.draft_state;
+  v_league public.leagues;
+begin
+  select * into v_league from public.leagues where id = p_league_id;
+  if v_league.creator_id != auth.uid() then
+    raise exception 'Only the league creator can resume the draft';
+  end if;
+
+  select * into v_state
+  from public.draft_state
+  where league_id = p_league_id
+  for update;
+
+  if not found then
+    raise exception 'Draft not started';
+  end if;
+
+  if not v_state.is_paused then
+    return json_build_object('status', 'not_paused');
+  end if;
+
+  update public.draft_state
+  set is_paused = false,
+      pick_deadline = now() + (coalesce(v_state.time_remaining_seconds, 180) || ' seconds')::interval,
+      time_remaining_seconds = null
+  where league_id = p_league_id;
+
+  return json_build_object('status', 'resumed');
+end;
+$$ language plpgsql security definer;
+
+-- Function: Edit a draft pick after draft is complete (creator only, swap team)
+create or replace function public.edit_draft_pick(
+  p_league_id uuid,
+  p_pick_id uuid,
+  p_new_team_id uuid
+) returns json as $$
+declare
+  v_league public.leagues;
+  v_pick public.draft_picks;
+  v_conflicting_pick public.draft_picks;
+begin
+  select * into v_league from public.leagues where id = p_league_id;
+  if v_league.creator_id != auth.uid() then
+    raise exception 'Only the league creator can edit picks';
+  end if;
+  if v_league.draft_status != 'complete' then
+    raise exception 'Can only edit picks after draft is complete';
+  end if;
+
+  select * into v_pick
+  from public.draft_picks
+  where id = p_pick_id and league_id = p_league_id
+  for update;
+
+  if not found then
+    raise exception 'Pick not found';
+  end if;
+
+  -- Check if the new team is already picked by someone else
+  select * into v_conflicting_pick
+  from public.draft_picks
+  where league_id = p_league_id
+    and team_id = p_new_team_id
+    and id != p_pick_id
+  for update;
+
+  if found then
+    -- Swap: give the other person the old team
+    update public.draft_picks
+    set team_id = v_pick.team_id
+    where id = v_conflicting_pick.id;
+  end if;
+
+  -- Update the target pick
+  update public.draft_picks
+  set team_id = p_new_team_id
+  where id = p_pick_id;
+
+  return json_build_object(
+    'status', 'updated',
+    'swapped', found,
+    'pick_id', p_pick_id
+  );
 end;
 $$ language plpgsql security definer;
 

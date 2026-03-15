@@ -66,6 +66,8 @@ export default async function DraftPage({
       .order("pick_number", { ascending: true }),
   ]);
 
+  const isCreator = league.creator_id === userId;
+
   return (
     <DraftBoard
       league={league}
@@ -74,6 +76,7 @@ export default async function DraftPage({
       teams={teams ?? []}
       picks={picks ?? []}
       userId={userId}
+      isCreator={isCreator}
     />
   );
 }

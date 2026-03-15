@@ -7,9 +7,17 @@ interface PickTimerProps {
   deadline: string | null;
   onTimeout: () => Promise<void>;
   isMyTurn: boolean;
+  isPaused: boolean;
+  timeRemaining: number | null;
 }
 
-export function PickTimer({ deadline, onTimeout, isMyTurn }: PickTimerProps) {
+export function PickTimer({
+  deadline,
+  onTimeout,
+  isMyTurn,
+  isPaused,
+  timeRemaining,
+}: PickTimerProps) {
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   const attemptingAutoPick = useRef(false);
 
@@ -22,7 +30,6 @@ export function PickTimer({ deadline, onTimeout, isMyTurn }: PickTimerProps) {
     } catch {
       // Will retry on next interval tick
     } finally {
-      // Allow retry after a short delay
       setTimeout(() => {
         attemptingAutoPick.current = false;
       }, 2000);
@@ -30,6 +37,11 @@ export function PickTimer({ deadline, onTimeout, isMyTurn }: PickTimerProps) {
   }, [onTimeout]);
 
   useEffect(() => {
+    if (isPaused) {
+      setSecondsLeft(timeRemaining ?? 0);
+      return;
+    }
+
     if (!deadline) {
       setSecondsLeft(null);
       return;
@@ -50,7 +62,7 @@ export function PickTimer({ deadline, onTimeout, isMyTurn }: PickTimerProps) {
     update();
     const interval = setInterval(update, 1000);
     return () => clearInterval(interval);
-  }, [deadline, triggerAutoPick]);
+  }, [deadline, triggerAutoPick, isPaused, timeRemaining]);
 
   if (secondsLeft === null) return null;
 
@@ -58,20 +70,26 @@ export function PickTimer({ deadline, onTimeout, isMyTurn }: PickTimerProps) {
   const seconds = secondsLeft % 60;
   const timeString = `${minutes}:${seconds.toString().padStart(2, "0")}`;
 
-  const isUrgent = secondsLeft <= 30;
+  const isUrgent = !isPaused && secondsLeft <= 30;
 
   return (
     <div className="flex flex-col items-end gap-1">
       <span
         className={`text-3xl font-mono font-bold tabular-nums ${
-          isUrgent ? "text-red-500" : "text-foreground"
+          isPaused
+            ? "text-yellow-500"
+            : isUrgent
+              ? "text-red-500"
+              : "text-foreground"
         }`}
       >
         {timeString}
       </span>
-      {isMyTurn && (
+      {isPaused ? (
+        <Badge variant="secondary">Paused</Badge>
+      ) : isMyTurn ? (
         <Badge variant={isUrgent ? "destructive" : "default"}>Your Pick</Badge>
-      )}
+      ) : null}
     </div>
   );
 }

@@ -154,6 +154,8 @@ export interface Database {
           current_pick_number: number;
           current_picker_id: string | null;
           pick_deadline: string | null;
+          is_paused: boolean;
+          time_remaining_seconds: number | null;
           created_at: string;
         };
         Insert: {
@@ -161,6 +163,8 @@ export interface Database {
           current_pick_number?: number;
           current_picker_id?: string | null;
           pick_deadline?: string | null;
+          is_paused?: boolean;
+          time_remaining_seconds?: number | null;
           created_at?: string;
         };
         Update: {
@@ -168,6 +172,8 @@ export interface Database {
           current_pick_number?: number;
           current_picker_id?: string | null;
           pick_deadline?: string | null;
+          is_paused?: boolean;
+          time_remaining_seconds?: number | null;
           created_at?: string;
         };
       };
@@ -183,6 +189,18 @@ export interface Database {
       };
       auto_pick_on_timeout: {
         Args: { p_league_id: string };
+        Returns: Json;
+      };
+      pause_draft: {
+        Args: { p_league_id: string };
+        Returns: Json;
+      };
+      resume_draft: {
+        Args: { p_league_id: string };
+        Returns: Json;
+      };
+      edit_draft_pick: {
+        Args: { p_league_id: string; p_pick_id: string; p_new_team_id: string };
         Returns: Json;
       };
     };
